@@ -1,0 +1,9 @@
+pillow
+numpy
+opencv-python-headless
+winrt-Windows.Media.Ocr
+winrt-Windows.Graphics.Imaging
+winrt-Windows.Storage.Streams
+winrt-Windows.Foundation.Collections
+winrt-Windows.Foundation
+winrt-Windows.Globalization

@@ -1,0 +1,181 @@
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from app.main import Game, run
+from app.vision import Vision, MINERALS, TARGET, reference, amount, mineral, scrollbar
+
+
+def sample(name, reward="50 000 000 CR"):
+    image = Image.fromarray(reference(181839))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((526, 419, 730, 455), "black")
+    draw.text((530, 417), name, font=ImageFont.truetype("arial.ttf", 27), fill="white")
+    draw.rectangle((550, 984, 800, 1020), "black")
+    draw.text((590, 985), reward, font=ImageFont.truetype("arial.ttf", 23), fill="white")
+    return np.asarray(image)
+
+
+class ScanTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.v = Vision()
+
+    def test_screens(self):
+        for suffix, state in zip([180954, 181007, 181017, 181035, 181047, 181824, 181839],
+                                 ["cockpit", "services", "choix", "categories", "liste", "liste", "detail"]):
+            self.assertEqual(self.v.state(reference(suffix)), state)
+        self.assertEqual(self.v.state(np.zeros((1439, 2559, 3), np.uint8)), "inconnu")
+        self.assertEqual(scrollbar(reference(181047)), (0, 101))
+        self.assertEqual(scrollbar(reference(181824)), (169, 252))
+        self.assertEqual(list(self.v.rows(reference(181047))), [])
+        rows = list(self.v.rows(reference(181824)))
+        self.assertEqual(len(rows), 6)
+        self.assertIn((969, 29754000), rows)
+        self.assertEqual(self.v.detail(reference(181839))[:2], (29754000, None))
+
+    def test_all_hover(self):
+        grid = reference(181035).copy()
+        grid[526:780, 150:702] = (255, 108, 0)
+        grid = np.roll(grid, (28, -18), axis=(0, 1))
+        self.assertEqual(self.v.state(grid), "categories")
+        self.assertEqual(self.v.all_button(grid), (408, 765))
+        self.assertIsNone(self.v.all_button(reference(181047)))
+
+    @patch("app.main.pause")
+    def test_completed_missions_layout(self, _):
+        source = reference(181035)
+        grid = source.copy()
+        grid[526:1217, 150:2405] = 15
+        # Reproduit les positions de la capture avec le volet bleu à droite.
+        grid[533:868, 1770:2405] = (10, 36, 52)
+        for x, y, nx, ny in [(426, 607, 407, 607), (993, 607, 935, 607),
+                             (1560, 607, 1462, 607), (2124, 607, 407, 875),
+                             (426, 875, 935, 875), (993, 875, 1462, 875)]:
+            grid[ny-80:ny+170, nx-250:nx+250] = source[y-80:y+170, x-250:x+250]
+        grid[527:777, 685:1185] = 40  # Combat indisponible
+        self.assertEqual(self.v.state(grid), "categories")
+        self.assertEqual(self.v.all_button(grid), (407, 737))
+        hover = grid.copy()
+        hover[527:777, 157:657] = (255, 108, 0)
+        self.assertEqual(self.v.all_button(hover), (407, 737))
+        game = Game.__new__(Game)
+        game.vision = self.v
+        rows = reference(181047)
+        frames = iter([grid, rows])
+        game.capture = lambda: next(frames)
+        clicks = []
+        game.click = lambda *args: clicks.append(args)
+        self.assertIs(game.select_all(), rows)
+        self.assertEqual(clicks, [("categories", 407, 737)])
+
+    @patch("app.main.pause")
+    def test_all_retry(self, _):
+        game = Game.__new__(Game)
+        game.vision = self.v
+        grid, rows = reference(181035), reference(181047)
+        frames = iter([grid, grid, grid, rows])
+        game.capture = lambda: next(frames)
+        clicks = []
+        game.click = lambda *args: clicks.append(args)
+        self.assertIs(game.select_all(), rows)
+        self.assertEqual(clicks, [("categories", 426, 737)] * 2)
+
+    def test_filter(self):
+        for value in ("50 000 000 CR", "50,000,000 CR", "50000000 CR", "50.000.000 CR"):
+            self.assertEqual(amount(value), TARGET)
+        for value in ("5000000 CR", "50 000 001 CR", "150 000 000 CR", "50M", "50 000 000"):
+            self.assertNotEqual(amount(value), TARGET)
+        for value in ("Bromellite", "Gold ore", "Or et argent", "Palladium", "Indium", "Silverite"):
+            self.assertIsNone(mineral(value))
+
+    def test_ocr(self):
+        for name, result in MINERALS.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.v.detail(sample(name.title()))[:2], (TARGET, result))
+
+    @patch("app.main.pause")
+    def test_return_to_station(self, _):
+        game = Game.__new__(Game)
+        game.vision = self.v
+        page = reference(181824).copy()
+        page[590:1217, 1739:1749] = 0
+        page[1134:1217, 1739:1749, 0] = 165
+        screens = iter([reference(181035), reference(181035), reference(181047),
+                        reference(181035), reference(181007)])
+        game.capture = lambda: next(screens)
+        clicks = []
+        game.click = lambda state, x, y: clicks.append(state)
+        # Défilement simulé par paliers jusqu'à la dernière page.
+        def scroll(direction):
+            self.assertEqual(direction, -1)
+            return next(pages)
+        def intermediate(offset):
+            image = reference(181047).copy()
+            image[590:1217, 1739:1749] = 0
+            image[590+offset:673+offset, 1739:1749, 0] = 165
+            return image
+        pages = iter([*[intermediate(n) for n in range(60, 544, 60)], page])
+        game.scroll = scroll
+        with patch.object(self.v, "rows", return_value=[(674, None), (773, 49999999),
+                                                        (969, 29754000), (1068, 50000001)]):
+            self.assertIsNone(game.scan())
+        self.assertEqual(clicks, ["categories", "liste", "categories"])
+
+    def test_selector_and_countdown(self):
+        selector, grid, page = map(reference, (181017, 181035, 181047))
+        page = page.copy()
+        page[590:1217, 1739:1749] = 0
+        frames = [selector, grid, grid, page, grid, selector]
+        events = []
+        def advance(seconds):
+            if seconds > 10:
+                clock.return_value += seconds
+
+        def report(state, message, deadline=None):
+            events.append((state, deadline))
+            if state == "Recherche en cours":
+                clock.return_value += 25
+            if len(events) == 5:
+                raise KeyboardInterrupt
+
+        with (patch("app.main.Vision", return_value=self.v),
+              patch("app.main.game_window", return_value=1),
+              patch("app.main.time.monotonic", return_value=100) as clock,
+              patch("app.main.pause", side_effect=advance) as pause,
+              patch.object(Game, "bounds"),
+              patch.object(Game, "capture", side_effect=frames * 2),
+              patch.object(Game, "click") as click,
+              self.assertRaises(KeyboardInterrupt)):
+            run(report)
+        self.assertEqual(events[1:], [("Recherche en cours", 710), ("Prochain passage", 710),
+                                      ("Recherche en cours", 1320), ("Prochain passage", 1320)])
+        pause.assert_any_call(585)
+        self.assertEqual([c.args[0] for c in click.call_args_list],
+                         ["choix", "categories", "liste", "categories"] * 2)
+
+    @patch("app.main.pause")
+    def test_navigation(self, _):
+        game = Game.__new__(Game)
+        game.vision = self.v
+        screens = iter([reference(n) for n in (180954, 181007, 181017, 181035, 181035, 181047)])
+        game.capture = lambda: next(screens)
+        clicks = []
+        game.click = lambda state, x, y: clicks.append(state)
+        page = reference(181824).copy()
+        page[590:1217, 1739:1749] = reference(181047)[590:1217, 1739:1749]
+        page[590:1217, 1739:1749] = np.roll(page[590:1217, 1739:1749], 46, axis=0)
+        im = Image.fromarray(page)
+        draw = ImageDraw.Draw(im)
+        draw.rectangle((257, 674, 433, 710), "black")
+        draw.text((264, 678), "50 000 000 CR", font=ImageFont.truetype("arial.ttf", 21), fill="orange")
+        screens = iter([*screens, sample("Silver")])
+        game.scroll = lambda direction: np.asarray(im)
+        self.assertEqual(game.scan()[0], "Silver")
+        self.assertEqual(clicks, ["cockpit", "services", "choix", "categories", "liste"])
+
+
+if __name__ == "__main__":
+    unittest.main()
