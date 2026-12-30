@@ -4,8 +4,17 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from app.main import Game, run
+from app.main import Game, MissionsFull, run
 from app.vision import Vision, MINERALS, TARGET, reference, amount, mineral, scrollbar
+
+
+def with_count(frame, count):
+    image = Image.fromarray(frame)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((2300, 379, 2410, 416), "black")
+    draw.text((2400, 397), f"{count}/20", font=ImageFont.truetype("arial.ttf", 20),
+              fill="orange", anchor="rm")
+    return np.asarray(image)
 
 
 def sample(name, reward="50 000 000 CR"):
@@ -109,20 +118,22 @@ class ScanTest(unittest.TestCase):
         clicks = []
         game.click = lambda state, x, y: clicks.append(state)
         # Défilement simulé par paliers jusqu'à la dernière page.
-        def scroll(direction):
-            self.assertEqual(direction, -1)
+        def scroll(direction, steps):
+            moves.append((direction, steps))
             return next(pages)
         def intermediate(offset):
             image = reference(181047).copy()
             image[590:1217, 1739:1749] = 0
             image[590+offset:673+offset, 1739:1749, 0] = 165
             return image
-        pages = iter([*[intermediate(n) for n in range(60, 544, 60)], page])
+        moves = []
+        pages = iter([intermediate(100), *[intermediate(n) for n in range(60, 544, 60)], page])
         game.scroll = scroll
         with patch.object(self.v, "rows", return_value=[(674, None), (773, 49999999),
                                                         (969, 29754000), (1068, 50000001)]):
             self.assertIsNone(game.scan())
         self.assertEqual(clicks, ["categories", "liste", "categories"])
+        self.assertEqual(moves[:3], [(-1, 6), (1, 1), (-1, 5)])
 
     def test_selector_and_countdown(self):
         selector, grid, page = map(reference, (181017, 181035, 181047))
@@ -136,7 +147,7 @@ class ScanTest(unittest.TestCase):
 
         def report(state, message, deadline=None):
             events.append((state, deadline))
-            if state == "Recherche en cours":
+            if state == "Scanning":
                 clock.return_value += 25
             if len(events) == 5:
                 raise KeyboardInterrupt
@@ -150,8 +161,8 @@ class ScanTest(unittest.TestCase):
               patch.object(Game, "click") as click,
               self.assertRaises(KeyboardInterrupt)):
             run(report)
-        self.assertEqual(events[1:], [("Recherche en cours", 710), ("Prochain passage", 710),
-                                      ("Recherche en cours", 1320), ("Prochain passage", 1320)])
+        self.assertEqual(events[1:], [("Scanning", 710), ("Next scan", 710),
+                                      ("Scanning", 1320), ("Next scan", 1320)])
         pause.assert_any_call(585)
         self.assertEqual([c.args[0] for c in click.call_args_list],
                          ["choix", "categories", "liste", "categories"] * 2)
@@ -171,10 +182,61 @@ class ScanTest(unittest.TestCase):
         draw = ImageDraw.Draw(im)
         draw.rectangle((257, 674, 433, 710), "black")
         draw.text((264, 678), "50 000 000 CR", font=ImageFont.truetype("arial.ttf", 21), fill="orange")
-        screens = iter([*screens, sample("Silver")])
-        game.scroll = lambda direction: np.asarray(im)
-        self.assertEqual(game.scan()[0], "Silver")
-        self.assertEqual(clicks, ["cockpit", "services", "choix", "categories", "liste"])
+        detail = sample("Silver")
+        after = with_count(reference(181047), 6).copy()
+        after[590:1217, 1739:1749] = 0
+        screens = iter([*screens, detail, after, reference(181035), reference(181017)])
+        def click(state, x, y, confirm=None):
+            if confirm:
+                confirm(detail)
+                self.assertEqual((x, y), (1998, 1179))
+            clicks.append(state)
+        game.click = click
+        game.scroll = lambda direction, steps: np.asarray(im)
+        accepted = []
+        game.scan(lambda name, count, _: accepted.append((name, count)))
+        self.assertEqual(accepted, [("Silver", 6)])
+        self.assertEqual(clicks, ["cockpit", "services", "choix", "categories", "liste",
+                                  "detail", "liste", "categories"])
+
+    @patch("app.main.pause")
+    def test_limit(self, _):
+        game = Game.__new__(Game)
+        game.vision = self.v
+        game.capture = lambda: full
+        full = with_count(reference(181035), 20)
+        with patch.object(game, "click") as click, self.assertRaises(MissionsFull):
+            game.scan()
+        click.assert_not_called()
+        frames = iter([with_count(sample("Gold"), 19), with_count(reference(181047), 20)])
+        game.capture = lambda: next(frames)
+        with (patch.object(game, "open_board", return_value=reference(181824)),
+              patch.object(self.v, "rows", return_value=[(674, TARGET)]),
+              patch.object(game, "click") as click, self.assertRaises(MissionsFull)):
+            game.scan()
+        self.assertEqual(click.call_count, 2)
+        self.assertEqual(click.call_args.args, ("detail", 1998, 1179))
+
+    @patch("app.main.pause")
+    def test_accept_requires_confirmation(self, _):
+        game = Game.__new__(Game)
+        game.vision = self.v
+        detail = sample("Gold")
+        with patch.object(game, "click") as click, patch.object(game, "wait", return_value=reference(181047)):
+            with self.assertRaises(RuntimeError):
+                game.accept(detail, "Gold")
+            click.assert_called_once()
+            verify = click.call_args.kwargs["confirm"]
+            with self.assertRaises(RuntimeError):
+                verify(reference(181839))
+            blocked = detail.copy()
+            blocked[1144:1210, 1780:2220] = 0
+            with self.assertRaises(RuntimeError):
+                game.accept(blocked, "Gold")
+            blocked[379:416, 2300:2410] = 0
+            with self.assertRaises(RuntimeError):
+                game.check_capacity(blocked)
+            click.assert_called_once()
 
 
 if __name__ == "__main__":

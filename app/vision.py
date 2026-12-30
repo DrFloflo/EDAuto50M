@@ -42,7 +42,7 @@ class Vision:
     def __init__(self):
         self.engine = OcrEngine.try_create_from_user_profile_languages()
         if not self.engine:
-            raise RuntimeError("Installer la reconnaissance de texte Windows FR ou EN.")
+            raise RuntimeError("Install Windows text recognition for English or French.")
         self.icons = {}
         for state, suffix, x, y, w, h, color in [
             ("detail", 181839, 218, 335, 195, 205, 2),
