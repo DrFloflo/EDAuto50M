@@ -1,5 +1,7 @@
 """Surveillance Elite Dangerous sous Windows. F8 pour arrêter."""
 import ctypes as ct
+from contextvars import ContextVar
+import random
 from ctypes import wintypes as wt
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +18,14 @@ from .vision import LIMIT, SIZE, TARGET, Vision, scrollbar
 class MissionsFull(Exception):
     """La limite de missions acceptées a été atteinte."""
 
-INTERVAL = 610
+class SessionExpired(Exception):
+    pass
+
+
+SESSION_SECONDS = 6 * 3600
+MIN_INTERVAL = 8 * 60
+MAX_INTERVAL = 25 * 60
+session_end = ContextVar("session_end", default=float("inf"))
 SCROLL_STEPS = 6
 SCREEN_NAMES = {
     "services": "Starport Services",
@@ -42,15 +51,20 @@ def log(message):
 
 
 def check_stop():
+    if time.monotonic() >= session_end.get():
+        raise SessionExpired
     if stop_requested.is_set() or user.GetAsyncKeyState(0x77) & 0x8001:
         raise KeyboardInterrupt
 
 
 def pause(seconds):
     end = time.monotonic() + seconds
-    while time.monotonic() < end:
+    while True:
         check_stop()
-        time.sleep(.05)
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(.05, remaining))
 
 
 def game_window():
@@ -107,8 +121,26 @@ class Game:
     def move(self, x, y):
         self.guard()
         left, top, right, bottom = self.box
-        user.SetCursorPos(left + round(x*(right-left)/SIZE[0]),
-                          top + round(y*(bottom-top)/SIZE[1]))
+        pt = wt.POINT()
+        if not user.GetCursorPos(ct.byref(pt)):
+            raise RuntimeError("Could not read the cursor position.")
+        start_x = min(max(pt.x, left), right - 1)
+        start_y = min(max(pt.y, top), bottom - 1)
+        dx = left + round(x*(right-left)/SIZE[0]) - start_x
+        dy = top + round(y*(bottom-top)/SIZE[1]) - start_y
+        duration = random.uniform(.18, .38)
+        bend = random.uniform(-.06, .06)
+        steps = round(duration * 60)
+        for i in range(1, steps + 1):
+            pause(duration / steps)
+            self.guard()
+            t = i / steps
+            progress = t*t*(3 - 2*t)
+            offset = bend * 4 * progress * (1 - progress)
+            px = round(start_x + dx*progress - dy*offset)
+            py = round(start_y + dy*progress + dx*offset)
+            if not user.SetCursorPos(min(max(px, left), right-1), min(max(py, top), bottom-1)):
+                raise RuntimeError("Could not move the cursor.")
         pause(.15)
 
     def click(self, state, x, y, *, confirm=None):
@@ -284,6 +316,16 @@ class Game:
 
 
 def run(report=lambda state, text, deadline=None: log(text)):
+    token = session_end.set(time.monotonic() + SESSION_SECONDS)
+    try:
+        run_session(report)
+    except SessionExpired:
+        report("Session ended", "Six-hour limit reached. Monitoring stopped.")
+    finally:
+        session_end.reset(token)
+
+
+def run_session(report):
     vision = Vision()
     waiting = "Switch to Elite Dangerous and open Starport Services or the mission board selector."
     report("Waiting for game", waiting)
@@ -291,7 +333,9 @@ def run(report=lambda state, text, deadline=None: log(text)):
         pause(.3)
     pause(2)
     while True:
-        deadline = time.monotonic() + INTERVAL
+        check_stop()
+        next_scan = time.monotonic() + random.randint(MIN_INTERVAL, MAX_INTERVAL)
+        deadline = min(next_scan, session_end.get())
         report("Scanning", "Scanning the mission board. Keep the mouse still.", deadline)
         accepted = []
 
@@ -309,6 +353,10 @@ def run(report=lambda state, text, deadline=None: log(text)):
             return
         message = ("Missions accepted · " + ", ".join(accepted) if accepted
                    else "No matching missions found.")
+        if next_scan >= session_end.get():
+            report("Session ends in", "No further scans scheduled for this session.", deadline)
+            pause(max(0, deadline - time.monotonic()))
+            raise SessionExpired
         report("Next scan", message, deadline)
         pause(max(0, deadline - time.monotonic()))
         if game_window() != hwnd:

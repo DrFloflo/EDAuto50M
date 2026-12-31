@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from app.main import Game, MissionsFull, run
+from app import main
 from app.vision import Vision, MINERALS, TARGET, reference, amount, mineral, scrollbar
 
 
@@ -154,6 +155,8 @@ class ScanTest(unittest.TestCase):
 
         with (patch("app.main.Vision", return_value=self.v),
               patch("app.main.game_window", return_value=1),
+              patch("app.main.random.randint", side_effect=[480, 1500]) as interval,
+              patch("app.main.user.GetAsyncKeyState", return_value=0),
               patch("app.main.time.monotonic", return_value=100) as clock,
               patch("app.main.pause", side_effect=advance) as pause,
               patch.object(Game, "bounds"),
@@ -161,11 +164,56 @@ class ScanTest(unittest.TestCase):
               patch.object(Game, "click") as click,
               self.assertRaises(KeyboardInterrupt)):
             run(report)
-        self.assertEqual(events[1:], [("Scanning", 710), ("Next scan", 710),
-                                      ("Scanning", 1320), ("Next scan", 1320)])
-        pause.assert_any_call(585)
+        self.assertEqual(events[1:], [("Scanning", 580), ("Next scan", 580),
+                                      ("Scanning", 2080), ("Next scan", 2080)])
+        interval.assert_called_with(480, 1500)
+        pause.assert_any_call(455)
         self.assertEqual([c.args[0] for c in click.call_args_list],
                          ["choix", "categories", "liste", "categories"] * 2)
+
+    def test_session_limit(self):
+        events = []
+        def finish(*args):
+            clock.return_value = 21600
+            main.check_stop()
+        with (patch.object(main, "Vision"), patch.object(main, "game_window", return_value=1),
+              patch.object(main.time, "monotonic", return_value=0) as clock,
+              patch.object(main, "pause"), patch.object(main, "user") as user,
+              patch.object(Game, "bounds"), patch.object(Game, "scan", side_effect=finish) as scan):
+            user.GetAsyncKeyState.return_value = 0
+            run(lambda *event: events.append(event))
+            scan.assert_called_once()
+        self.assertEqual(events[-1][0], "Session ended")
+        self.assertEqual(main.session_end.get(), float("inf"))
+
+    def test_last_countdown(self):
+        events = []
+        def advance(seconds):
+            clock.return_value += 21500 if seconds == 2 else seconds
+        with (patch.object(main, "Vision"), patch.object(main, "game_window", return_value=1),
+              patch.object(main.time, "monotonic", return_value=0) as clock,
+              patch.object(main, "pause", side_effect=advance), patch.object(main, "user") as user,
+              patch.object(Game, "bounds"), patch.object(Game, "scan") as scan):
+            user.GetAsyncKeyState.return_value = 0
+            run(lambda *event: events.append(event))
+            scan.assert_called_once()
+        self.assertEqual(events[-2][0], "Session ends in")
+        self.assertEqual(events[-2][2], 21600)
+        self.assertEqual(events[-1][0], "Session ended")
+
+    def test_mouse_path(self):
+        game = Game.__new__(Game)
+        game.box = (0, 0, 2559, 1439)
+        paths = []
+        for bend in (-.06, .06):
+            with (patch.object(main, "user") as user, patch.object(game, "guard"),
+                  patch.object(main, "pause"), patch.object(main.random, "uniform", side_effect=[.3, bend])):
+                game.move(1998, 1179)
+                path = [call.args for call in user.SetCursorPos.call_args_list]
+                self.assertEqual(path[-1], (1998, 1179))
+                self.assertTrue(all(0 <= x < 2559 and 0 <= y < 1439 for x, y in path))
+                paths.append(path)
+        self.assertNotEqual(*paths)
 
     @patch("app.main.pause")
     def test_navigation(self, _):

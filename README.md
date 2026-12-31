@@ -27,9 +27,11 @@ The app checks the financial reward and mineral again in the mission details. It
 
 For each match, the app clicks **Accept Mission** once. It waits for the list to return and checks that the accepted mission count has increased by one. It then saves a screenshot of the mission details in `detections` and resumes scanning from the top of the updated list.
 
-The countdown starts when the scan begins. Leave the game on the mission board selector or Starport Services between scans. The next scan starts **10 minutes and 10 seconds after the previous scan began**. If the game is in the background when the timer expires, the app waits for it to return to the foreground.
+Each scan starts a new countdown with a random interval of **8 to 25 minutes**, measured from the start of that scan. Leave the game on the mission board selector or Starport Services between scans. If the game is in the background when the timer expires, the app waits for it to return to the foreground. The cursor follows a smooth path with variable timing and curvature to the same target coordinates.
 
 ## When monitoring stops
+
+- Each session lasts at most **six hours** from Start, including time spent waiting for the game. The timer shows **Session ends in** if the next scan would be outside that limit. The app stops automatically, even during a scan. A new session requires a manual start.
 
 - At **20/20**, the window stays open. Free up a mission slot before restarting.
 - If the counter or button is unreadable, or the count does not confirm acceptance, check your missions in the game before restarting.

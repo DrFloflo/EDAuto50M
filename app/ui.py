@@ -71,7 +71,7 @@ class Window:
                                 font=("Segoe UI", 11, "bold"), cursor="hand2",
                                 pady=7, command=self.toggle)
         self.button.pack(fill="x")
-        label(root, "Every 10 min 10 sec     •     Press F8 to stop",
+        label(root, "8–25 min intervals     •     6 h max     •     F8 to stop",
               9, MUTED).pack(pady=(9, 0))
         self.poll()
 
